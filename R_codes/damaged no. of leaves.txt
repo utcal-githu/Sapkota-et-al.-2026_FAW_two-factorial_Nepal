@@ -1,0 +1,142 @@
+setwd("D:/faw")
+# Load required packages
+library(readr)
+library(agricolae)
+library(dplyr)
+
+# Read the data
+data <- read.csv("count.csv")
+
+# Convert factors
+data$rep <- as.factor(data$rep)
+data$seed_trt <- as.factor(data$seed_trt)
+data$mgmt <- as.factor(data$mgmt)
+
+# Function to calculate SEM
+calculate_sem <- function(data, response_var, group_var) {
+  means_sem <- data %>%
+    group_by(!!sym(group_var)) %>%
+    summarise(
+      mean = mean(!!sym(response_var), na.rm = TRUE),
+      sem = sd(!!sym(response_var), na.rm = TRUE)/sqrt(n()),
+      .groups = 'drop'
+    )
+  return(means_sem)
+}
+
+# Modified function to analyze one response variable
+analyze_variable <- function(data, response_var) {
+  # Fit the model
+  model <- aov(get(response_var) ~ rep + seed_trt * mgmt, data = data)
+  
+  # Calculate grand mean
+  grand_mean <- mean(data[[response_var]], na.rm = TRUE)
+  
+  # Calculate CV%
+  MSE <- summary(model)[[1]]["Residuals", "Mean Sq"]
+  CV <- (sqrt(MSE) / grand_mean) * 100
+  
+  # Get ANOVA table
+  anova_table <- summary(model)[[1]]
+  
+  # Calculate HSD values
+  tukey_seed <- HSD.test(model, "seed_trt")
+  tukey_mgmt <- HSD.test(model, "mgmt")
+  tukey_interaction <- HSD.test(model, c("seed_trt", "mgmt"))
+  
+  # Print key summary statistics
+  cat("\n========================================")
+  cat("\nKEY SUMMARY STATISTICS FOR", response_var)
+  cat("\n========================================")
+  cat("\nGrand Mean:", round(grand_mean, 3))
+  cat("\nCV%:", round(CV, 2))
+  cat("\nHSD Values:")
+  cat("\n  - Seed Treatment:", round(tukey_seed$statistics$MSD, 3))
+  cat("\n  - Management:", round(tukey_mgmt$statistics$MSD, 3))
+  cat("\n  - Interaction:", round(tukey_interaction$statistics$MSD, 3))
+  cat("\n========================================\n")
+  
+  # Print ANOVA results
+  cat("\nANOVA Results for", response_var, "\n")
+  print(anova_table)
+  
+  # Calculate and print means and SEM for seed treatment (Factor A)
+  cat("\nTreatment (Factor A) Means and SEM for", response_var, "\n")
+  treatment_stats <- calculate_sem(data, response_var, "seed_trt")
+  print(treatment_stats)
+  
+  # Extract p-values safely
+  p_seed <- anova_table["seed_trt", "Pr(>F)"]
+  p_mgmt <- anova_table["mgmt", "Pr(>F)"]
+  p_interaction <- anova_table["seed_trt:mgmt", "Pr(>F)"]
+  
+  # Only perform and print Tukey tests if the effect is significant (p < 0.05)
+  
+  # For seed_trt
+  if(!is.na(p_seed) && p_seed < 0.05) {
+    cat("\nTukey HSD Results for Seed Treatment (p =", 
+        format(p_seed, digits = 3), ")\n")
+    print(tukey_seed$groups)
+  }
+  
+  # For mgmt
+  if(!is.na(p_mgmt) && p_mgmt < 0.05) {
+    cat("\nTukey HSD Results for Management (p =", 
+        format(p_mgmt, digits = 3), ")\n")
+    print(tukey_mgmt$groups)
+  }
+  
+  # For interaction
+  if(!is.na(p_interaction) && p_interaction < 0.05) {
+    cat("\nTukey HSD Results for Interaction (p =", 
+        format(p_interaction, digits = 3), ")\n")
+    print(tukey_interaction$groups)
+  }
+  
+  # Calculate overall means and SEM for all factors
+  cat("\nManagement (Factor B) Means and SEM for", response_var, "\n")
+  mgmt_stats <- calculate_sem(data, response_var, "mgmt")
+  print(mgmt_stats)
+  
+  # Calculate interaction means and SEM
+  cat("\nInteraction Means and SEM for", response_var, "\n")
+  interaction_stats <- data %>%
+    group_by(seed_trt, mgmt) %>%
+    summarise(
+      mean = mean(!!sym(response_var), na.rm = TRUE),
+      sem = sd(!!sym(response_var), na.rm = TRUE)/sqrt(n()),
+      .groups = 'drop'
+    )
+  print(interaction_stats)
+  
+  return(list(model = model,
+              anova_table = anova_table,
+              treatment_stats = treatment_stats,
+              mgmt_stats = mgmt_stats,
+              interaction_stats = interaction_stats,
+              grand_mean = grand_mean,
+              CV = CV,
+              hsd_seed = tukey_seed$statistics$MSD,
+              hsd_mgmt = tukey_mgmt$statistics$MSD,
+              hsd_interaction = tukey_interaction$statistics$MSD))
+}
+
+# List of response variables
+response_vars <- c("dl_1_five", "dl_1_ten", "dl_2_five", 
+                   "dl_2_ten", "dl_3_five", "dl_3_ten")
+
+# Analyze each response variable
+results_list <- list()
+for(var in response_vars) {
+  cat("\n\n=== Analysis for", var, "===\n")
+  results_list[[var]] <- analyze_variable(data, var)
+}
+
+# Create PDF for model diagnostics
+pdf("model_diagnostics_count.pdf")
+for(var in response_vars) {
+  par(mfrow = c(2,2))
+  plot(results_list[[var]]$model)
+  title(main = paste("Model Diagnostics for", var))
+}
+dev.off()

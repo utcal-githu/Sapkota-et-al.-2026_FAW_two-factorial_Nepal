@@ -1,0 +1,221 @@
+# Set working directory and load required packages
+setwd("D:/faw")
+library(readr)
+library(agricolae)
+library(dplyr)
+
+# Read the yield data
+yield_data <- read.csv("yield.csv")
+
+# Convert factors
+yield_data$rep <- as.factor(yield_data$rep)
+yield_data$seed_trt <- as.factor(yield_data$seed_trt)
+yield_data$mgmt <- as.factor(yield_data$mgmt)
+
+# Function to calculate SEM
+calculate_sem <- function(data, response_var, group_vars) {
+  summary_stats <- data %>%
+    group_by(across(all_of(group_vars))) %>%
+    summarise(
+      mean = mean(get(response_var), na.rm = TRUE),
+      sd = sd(get(response_var), na.rm = TRUE),
+      n = n(),
+      sem = sd/sqrt(n),
+      .groups = 'drop'
+    )
+  return(summary_stats)
+}
+
+# Function to calculate CV and grand mean
+calculate_cv_and_mean <- function(model, data, response_var) {
+  grand_mean <- mean(data[[response_var]], na.rm = TRUE)
+  mse <- summary(model)[[1]][["Mean Sq"]][length(summary(model)[[1]][["Mean Sq"]])]
+  rmse <- sqrt(mse)
+  cv <- (rmse / grand_mean) * 100
+  
+  return(list(
+    grand_mean = grand_mean,
+    cv = cv,
+    rmse = rmse,
+    mse = mse
+  ))
+}
+
+# Function to calculate HSD value manually
+calculate_hsd <- function(mse, n_per_treatment, alpha = 0.05, df_error, n_treatments) {
+  # Get the studentized range statistic
+  q_value <- qtukey(1 - alpha, n_treatments, df_error)
+  # Calculate HSD
+  hsd <- q_value * sqrt(mse / n_per_treatment)
+  return(list(hsd = hsd, q_value = q_value))
+}
+
+# Function to analyze one response variable
+analyze_variable <- function(data, response_var, alpha = 0.05) {
+  # Fit the model
+  model <- aov(get(response_var) ~ rep + seed_trt * mgmt, data = data)
+  
+  # Get ANOVA summary
+  anova_summary <- summary(model)
+  
+  # Print ANOVA table
+  cat("\n", rep("=", 80), "\n", sep = "")
+  cat("ANOVA Results for", response_var, "\n")
+  cat(rep("=", 80), "\n", sep = "")
+  print(anova_summary)
+  
+  # Calculate CV and Grand Mean
+  stats <- calculate_cv_and_mean(model, data, response_var)
+  cat("\n--- Summary Statistics ---\n")
+  cat(sprintf("Grand Mean: %.4f\n", stats$grand_mean))
+  cat(sprintf("CV%%: %.2f%%\n", stats$cv))
+  cat(sprintf("RMSE: %.4f\n", stats$rmse))
+  cat(sprintf("MSE: %.4f\n", stats$mse))
+  
+  # Get degrees of freedom for error
+  df_error <- anova_summary[[1]]["Residuals", "Df"]
+  
+  # Calculate SEM for different groupings
+  sem_seed_trt <- calculate_sem(data, response_var, "seed_trt")
+  sem_mgmt <- calculate_sem(data, response_var, "mgmt")
+  sem_interaction <- calculate_sem(data, response_var, c("seed_trt", "mgmt"))
+  
+  # Print SEM results
+  cat("\n--- SEM Results for Seed Treatment ---\n")
+  print(sem_seed_trt)
+  
+  cat("\n--- SEM Results for Management ---\n")
+  print(sem_mgmt)
+  
+  cat("\n--- SEM Results for Interaction ---\n")
+  print(sem_interaction)
+  
+  # Tukey's HSD for seed treatment
+  tukey_seed <- HSD.test(model, "seed_trt", alpha = alpha)
+  n_seed <- nrow(data) / nlevels(data$seed_trt)
+  n_treatments_seed <- nlevels(data$seed_trt)
+  hsd_seed <- calculate_hsd(stats$mse, n_seed, alpha, df_error, n_treatments_seed)
+  
+  cat("\n", rep("-", 80), "\n", sep = "")
+  cat("Tukey HSD Results for Seed Treatment\n")
+  cat(rep("-", 80), "\n", sep = "")
+  cat(sprintf("Alpha: %.3f\n", alpha))
+  cat(sprintf("Number of treatments: %d\n", n_treatments_seed))
+  cat(sprintf("Observations per treatment: %.1f\n", n_seed))
+  cat(sprintf("Degrees of freedom (error): %d\n", df_error))
+  cat(sprintf("Studentized range statistic (q): %.4f\n", hsd_seed$q_value))
+  cat(sprintf("HSD Value: %.4f\n", hsd_seed$hsd))
+  cat(sprintf("MSerror: %.4f\n", stats$mse))
+  cat("\nGroup Comparisons:\n")
+  print(tukey_seed$groups)
+  
+  # Tukey's HSD for management
+  tukey_mgmt <- HSD.test(model, "mgmt", alpha = alpha)
+  n_mgmt <- nrow(data) / nlevels(data$mgmt)
+  n_treatments_mgmt <- nlevels(data$mgmt)
+  hsd_mgmt <- calculate_hsd(stats$mse, n_mgmt, alpha, df_error, n_treatments_mgmt)
+  
+  cat("\n", rep("-", 80), "\n", sep = "")
+  cat("Tukey HSD Results for Management\n")
+  cat(rep("-", 80), "\n", sep = "")
+  cat(sprintf("Alpha: %.3f\n", alpha))
+  cat(sprintf("Number of treatments: %d\n", n_treatments_mgmt))
+  cat(sprintf("Observations per treatment: %.1f\n", n_mgmt))
+  cat(sprintf("Degrees of freedom (error): %d\n", df_error))
+  cat(sprintf("Studentized range statistic (q): %.4f\n", hsd_mgmt$q_value))
+  cat(sprintf("HSD Value: %.4f\n", hsd_mgmt$hsd))
+  cat(sprintf("MSerror: %.4f\n", stats$mse))
+  cat("\nGroup Comparisons:\n")
+  print(tukey_mgmt$groups)
+  
+  # Tukey's HSD for interaction
+  tukey_interaction <- HSD.test(model, c("seed_trt", "mgmt"), alpha = alpha)
+  n_interaction <- nrow(data) / (nlevels(data$seed_trt) * nlevels(data$mgmt))
+  n_treatments_interaction <- nlevels(data$seed_trt) * nlevels(data$mgmt)
+  hsd_interaction <- calculate_hsd(stats$mse, n_interaction, alpha, df_error, n_treatments_interaction)
+  
+  cat("\n", rep("-", 80), "\n", sep = "")
+  cat("Tukey HSD Results for Interaction (Seed Treatment × Management)\n")
+  cat(rep("-", 80), "\n", sep = "")
+  cat(sprintf("Alpha: %.3f\n", alpha))
+  cat(sprintf("Number of treatment combinations: %d\n", n_treatments_interaction))
+  cat(sprintf("Observations per combination: %.1f\n", n_interaction))
+  cat(sprintf("Degrees of freedom (error): %d\n", df_error))
+  cat(sprintf("Studentized range statistic (q): %.4f\n", hsd_interaction$q_value))
+  cat(sprintf("HSD Value: %.4f\n", hsd_interaction$hsd))
+  cat(sprintf("MSerror: %.4f\n", stats$mse))
+  cat("\nGroup Comparisons:\n")
+  print(tukey_interaction$groups)
+  
+  return(list(
+    model = model,
+    stats = stats,
+    sem_seed_trt = sem_seed_trt,
+    sem_mgmt = sem_mgmt,
+    sem_interaction = sem_interaction,
+    tukey_seed = tukey_seed,
+    tukey_mgmt = tukey_mgmt,
+    tukey_interaction = tukey_interaction,
+    hsd_seed = hsd_seed$hsd,
+    hsd_mgmt = hsd_mgmt$hsd,
+    hsd_interaction = hsd_interaction$hsd
+  ))
+}
+
+# List of response variables for yield data
+response_vars_yield <- c("cob_no_per_plot", "yield_ton_per_ha", "tw_gm")
+
+# Analyze each response variable
+results_list_yield <- list()
+for(var in response_vars_yield) {
+  cat("\n\n")
+  cat(rep("#", 80), "\n", sep = "")
+  cat("### ANALYSIS FOR:", toupper(var), "###\n")
+  cat(rep("#", 80), "\n", sep = "")
+  results_list_yield[[var]] <- analyze_variable(yield_data, var, alpha = 0.05)
+}
+
+# Save summary statistics to a data frame
+summary_table <- data.frame(
+  Variable = character(),
+  Grand_Mean = numeric(),
+  CV_Percent = numeric(),
+  RMSE = numeric(),
+  MSE = numeric(),
+  HSD_Seed_Trt = numeric(),
+  HSD_Mgmt = numeric(),
+  HSD_Interaction = numeric(),
+  stringsAsFactors = FALSE
+)
+
+for(var in response_vars_yield) {
+  summary_table <- rbind(summary_table, data.frame(
+    Variable = var,
+    Grand_Mean = results_list_yield[[var]]$stats$grand_mean,
+    CV_Percent = results_list_yield[[var]]$stats$cv,
+    RMSE = results_list_yield[[var]]$stats$rmse,
+    MSE = results_list_yield[[var]]$stats$mse,
+    HSD_Seed_Trt = results_list_yield[[var]]$hsd_seed,
+    HSD_Mgmt = results_list_yield[[var]]$hsd_mgmt,
+    HSD_Interaction = results_list_yield[[var]]$hsd_interaction
+  ))
+}
+
+cat("\n\n")
+cat(rep("#", 80), "\n", sep = "")
+cat("### SUMMARY TABLE FOR ALL VARIABLES ###\n")
+cat(rep("#", 80), "\n", sep = "")
+print(summary_table)
+
+# Save summary table to CSV
+write.csv(summary_table, "analysis_summary_statistics.csv", row.names = FALSE)
+cat("\nSummary statistics saved to: analysis_summary_statistics.csv\n")
+
+# Check assumptions for each model
+pdf("model_diagnostics_yield.pdf")
+for(var in response_vars_yield) {
+  par(mfrow = c(2,2))
+  plot(results_list_yield[[var]]$model)
+  title(main = paste("Model Diagnostics for", var))
+}
+dev.off()
